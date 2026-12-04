@@ -5432,34 +5432,42 @@ function boot() {
     }
     def('statue', { name: '奶龙巨像', cat: 'landmark', size: 48, hw: 12, block: true, geo: () => { const k = kit(); k.cyl(0xD8DEE6, 0, 2, 0, 12, 4); FAM.nailong(scaledKit(k, 40, 4)); return k.build(); } });
 
-    /* ---------- city layout ---------- */
-    const NB = 7, BL = 44, RW = 10, L = NB * BL + (NB + 1) * RW, HALF = L / 2;
-    const RC = [], BC = [];
-    for (let k = 0; k <= NB; k++) RC.push(-HALF + RW / 2 + k * (BL + RW));
-    for (let i = 0; i < NB; i++) BC.push(-HALF + RW + BL / 2 + i * (BL + RW));
+    /* ---------- infinite city layout (procedural chunks, one chunk = one block) ---------- */
+    const BL = 44, RW = 10, P = BL + RW, SMALL = 3;
+    const roadC = (k) => k * P + P / 2;
+    const mod = (a, n) => ((a % n) + n) % n;
     let rs = 1;
     const rnd = () => { rs = (rs * 1664525 + 1013904223) >>> 0; return rs / 4294967296; };
     const pick = (a) => a[Math.floor(rnd() * a.length) % a.length];
-    const CS = 12, GN = Math.ceil(L / CS) + 2;
-    let grid = [], objs = [], movers = [], meshes = {}, qStamp = 1;
-    const cellOf = (v) => clamp(Math.floor((v + HALF) / CS) + 1, 0, GN - 1);
+    const hash2 = (i, j) => { let h = (Math.imul(i | 0, 73856093) ^ Math.imul(j | 0, 19349663) ^ 0x5bd1e995) >>> 0; h = Math.imul(h ^ (h >>> 15), 2246822519) >>> 0; h = Math.imul(h ^ (h >>> 13), 3266489917) >>> 0; return (h ^ (h >>> 16)) >>> 0; };
+    const CS = 12;
+    let grid = new Map(), movers = [], qStamp = 1;
+    const cellOf = (v) => Math.floor(v / CS);
+    const gkey = (gx, gz) => (gx + 32768) * 65536 + (gz + 32768);
     function ext(o) { const q = Math.abs(Math.sin(o.ry)) > 0.7; const a = o.t.hw * o.sc, b = o.t.hd * o.sc; return q ? [b, a] : [a, b]; }
     function gridAdd(o) {
       const [ex, ez] = ext(o); o.cells = [];
-      for (let gx = cellOf(o.x - ex); gx <= cellOf(o.x + ex); gx++) for (let gz = cellOf(o.z - ez); gz <= cellOf(o.z + ez); gz++) { const key = gx + gz * GN; (grid[key] || (grid[key] = [])).push(o); o.cells.push(key); }
+      for (let gx = cellOf(o.x - ex); gx <= cellOf(o.x + ex); gx++) for (let gz = cellOf(o.z - ez); gz <= cellOf(o.z + ez); gz++) { const key = gkey(gx, gz); let a = grid.get(key); if (!a) { a = []; grid.set(key, a); } a.push(o); o.cells.push(key); }
     }
-    function gridDel(o) { if (!o.cells) return; o.cells.forEach((key) => { const a = grid[key], i = a ? a.indexOf(o) : -1; if (i >= 0) { a[i] = a[a.length - 1]; a.pop(); } }); o.cells = null; }
+    function gridDel(o) { if (!o.cells) return; o.cells.forEach((key) => { const a = grid.get(key), i = a ? a.indexOf(o) : -1; if (i >= 0) { a[i] = a[a.length - 1]; a.pop(); if (!a.length) grid.delete(key); } }); o.cells = null; }
     function query(x, z, r, out) {
       out.length = 0; qStamp++;
       const x0 = cellOf(x - r - 6), x1 = cellOf(x + r + 6), z0 = cellOf(z - r - 6), z1 = cellOf(z + r + 6);
-      for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) { const a = grid[gx + gz * GN]; if (!a) continue; for (let i = 0; i < a.length; i++) { const o = a[i]; if (o.q !== qStamp && !o.dead) { o.q = qStamp; out.push(o); } } }
+      for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) { const a = grid.get(gkey(gx, gz)); if (!a) continue; for (let i = 0; i < a.length; i++) { const o = a[i]; if (o.q !== qStamp && !o.dead) { o.q = qStamp; out.push(o); } } }
       return out;
     }
+    // generation context: which chunk/tier is being generated
+    const eatenBig = new Set();
+    let gen = null; // { ch, tier, seq }
     function put(id, x, z, ry, sc, mv) {
-      const t = T[id]; if (!t) return null;
-      const o = { t, x, z, y: 0, ry: ry || 0, sc: sc || 1, dead: false, eat: null, idx: -1, mv: mv || null, ph: rnd() * 6, flee: 0, vx: 0, vz: 0, home: null };
+      const t = T[id]; const ph = rnd() * 6; if (!t || !gen) return null;
+      const seq = gen.seq++, key = gen.ch.key * 4096 + seq;
+      const small = t.size < SMALL;
+      if ((gen.tier === 1) !== small) return null;
+      if (eatenBig.has(key)) return null;
+      const o = { t, x, z, y: 0, ry: ry || 0, sc: sc || 1, dead: false, eat: null, idx: -1, mv: mv || null, ph, flee: 0, vx: 0, vz: 0, home: [x, z], key, ch: gen.ch };
       o.size = t.size * o.sc;
-      objs.push(o); if (t.move) movers.push(o);
+      gen.list.push(o);
       return o;
     }
     const jit = (a) => (rnd() - 0.5) * 2 * a;
@@ -5475,13 +5483,15 @@ function boot() {
     }
     function wanderers(ids, n, cx, cz, half) { for (let i = 0; i < n; i++) { const id = pick(ids); put(id, cx + jit(half), cz + jit(half), rnd() * 6.28, scl(), { area: [cx - half, cz - half, cx + half, cz + half], tx: cx, tz: cz, wait: rnd() * 2 }); } }
     const FAMS = ['naidou', 'naidan', 'naigou', 'naitu', 'naifen', 'naiwa', 'nailong'];
+    const SPECIAL = { '1,3': 'zoo', '5,3': 'zoo', '3,1': 'ferris', '3,5': 'park', '1,1': 'school', '0,3': 'park', '6,3': 'park', '3,0': 'park', '3,6': 'park', '0,0': 'zoo', '6,6': 'zoo', '6,0': 'park', '0,6': 'park', '5,5': 'school' };
+    const FILL = { plaza: 0xEDE3D0, down: 0xCFD3DA, apt: 0xDCD8CF, house: 0xA6D985, zoo: 0xE8D49A, park: 0x86CC62, ferris: 0x86CC62, school: 0xD9D2C4 };
+    // the city repeats as 7x7 "districts": plaza at the centre, downtown ring, apartments, houses + parks/zoos
+    function kindOf(i, j) { const mi = mod(i, 7), mj = mod(j + 2, 7), r = Math.max(Math.abs(mi - 3), Math.abs(mj - 3)); return SPECIAL[mi + ',' + mj] || (r === 0 ? 'plaza' : r === 1 ? 'down' : r === 2 ? 'apt' : 'house'); }
+    // spawn blocks (player first); a snack-rich "starter pantry" is placed on each block's east road
+    const SPAWN_BLOCKS = [[0, 0], [2, 2], [-3, 1], [1, -3]];
+    const spawnPts = () => SPAWN_BLOCKS.map(([i, j]) => [roadC(i), j * P]);
     function fillBlock(i, j) {
-      const cx = BC[i], cz = BC[j], r = Math.max(Math.abs(i - 3), Math.abs(j - 3)), key = i + ',' + j;
-      let kind = r === 0 ? 'plaza' : r === 1 ? 'down' : r === 2 ? 'apt' : 'house';
-      const special = { '1,3': 'zoo', '5,3': 'zoo', '3,1': 'ferris', '3,5': 'park', '1,1': 'school', '0,3': 'park', '6,3': 'park', '3,0': 'park', '3,6': 'park', '0,0': 'zoo', '6,6': 'zoo', '6,0': 'park', '0,6': 'park' };
-      if (special[key]) kind = special[key];
-      const fill = { plaza: 0xEDE3D0, down: 0xCFD3DA, apt: 0xDCD8CF, house: 0xA6D985, zoo: 0xE8D49A, park: 0x86CC62, ferris: 0x86CC62, school: 0xD9D2C4 }[kind];
-      blockTiles.push([cx, cz, fill]);
+      const cx = i * P, cz = j * P, kind = kindOf(i, j), mi = mod(i, 7), mj = mod(j + 2, 7);
       sidewalk(cx, cz);
       const lot = [[-10.5, -10.5], [10.5, -10.5], [-10.5, 10.5], [10.5, 10.5]];
       if (kind === 'plaza') {
@@ -5489,7 +5499,7 @@ function boot() {
         lot.forEach(([a, b]) => { put('fountain', cx + a * 1.45, cz + b * 1.45, 0, 0.9); put('pot', cx + a * 0.95, cz + b * 1.45); });
         wanderers(FAMS, 16, cx, cz, 17); wanderers(['pigeon'], 12, cx, cz, 17);
       } else if (kind === 'down') {
-        lot.forEach(([a, b], n) => put(n === (i + j) % 4 ? 'tw3' : pick(['tw1', 'tw2', 'tw1']), cx + a, cz + b, 0, 1));
+        lot.forEach(([a, b], n) => put(n === (mi + mj) % 4 ? 'tw3' : pick(['tw1', 'tw2', 'tw1']), cx + a, cz + b, 0, 1));
         put('kiosk', cx, cz, 0, 1); put('bench', cx, cz + 4, 0, 1); wanderers(['pigeon', 'naidou'], 4, cx, cz, 3);
       } else if (kind === 'apt') {
         lot.forEach(([a, b]) => { const id = pick(['aptA', 'aptB', 'aptC', 'shop', 'aptA', 'shop']); put(id, cx + a, cz + b, b > 0 ? 0 : Math.PI, 1); });
@@ -5513,75 +5523,164 @@ function boot() {
         for (let n = 0; n < 10; n++) { const x = cx + jit(17), z = cz + jit(17); if (Math.hypot(x - cx, z - cz) > 9) put(pick(['tree1', 'tree2', 'pine', 'pot', 'bench']), x, z, rnd() * 6.28, scl()); }
         wanderers(FAMS, 12, cx, cz, 16); wanderers(['pigeon'], 5, cx, cz, 16);
       }
-    }
-    const blockTiles = [];
-    function genStreets() {
-      const carIds = ['carR', 'carB', 'taxi', 'carW', 'carR', 'carB', 'taxi', 'carW', 'truck', 'bus'];
-      for (let n = 0; n < 110; n++) {
-        const ax = rnd() < 0.5 ? 'x' : 'z', dir = rnd() < 0.5 ? 1 : -1, road = RC[Math.floor(rnd() * RC.length)], f = road + dir * 2.4 * (ax === 'x' ? 1 : -1), a = jit(HALF - 5);
-        put(n < 100 ? carIds[n % 8] : (n % 2 ? 'bus' : 'truck'), ax === 'x' ? a : f, ax === 'x' ? f : a, 0, 1, { ax, dir, road });
+      // streets owned by this block: its east road (x = roadC(i)) and south road (z = roadC(j))
+      const carIds = ['carR', 'carB', 'taxi', 'carW'];
+      const ex = roadC(i), sz = roadC(j);
+      for (let n = 0, nc = 3 + (rnd() < 0.5 ? 1 : 0); n < nc; n++) {
+        const id = rnd() < 0.12 ? (rnd() < 0.5 ? 'bus' : 'truck') : pick(carIds), dir = rnd() < 0.5 ? 1 : -1;
+        if (n % 2 === 0) { const road = ex, a = cz + jit(P / 2); put(id, 0, 0, 0, 1, { ax: 'z', dir, road, a }); }
+        else { const road = sz, a = cx + jit(P / 2); put(id, 0, 0, 0, 1, { ax: 'x', dir, road, a }); }
       }
-      for (let n = 0; n < 150; n++) {
-        const i = Math.floor(rnd() * NB), j = Math.floor(rnd() * NB), hb = BL / 2 - 0.6;
-        put(pick(['p1', 'p2', 'p3']), 0, 0, 0, 0.92 + rnd() * 0.16, { cx: BC[i], cz: BC[j], hb, p: rnd() * 8 * hb, dir: rnd() < 0.5 ? 1 : -1 });
+      for (let n = 0; n < 3; n++) { const hb = BL / 2 - 0.6; put(pick(['p1', 'p2', 'p3']), 0, 0, 0, 0.92 + rnd() * 0.16, { cx, cz, hb, p: rnd() * 8 * hb, dir: rnd() < 0.5 ? 1 : -1 }); }
+      for (let n = 0; n < 9; n++) { // 路边奶酪、奶瓶、雪糕筒
+        const id = n % 4 === 3 ? 'milk' : n % 7 === 6 ? 'cone' : 'cheese', a = jit(P / 2), off = jit(4.2);
+        if (n % 2) put(id, cx + a, sz + off, rnd() * 6.28, 1); else put(id, ex + off, cz + a, rnd() * 6.28, 1);
       }
-      for (let n = 0; n < 420; n++) { // 路边奶酪、奶瓶、雪糕筒
-        const road = RC[Math.floor(rnd() * RC.length)], a = jit(HALF - 4), off = jit(4.2);
-        const id = n % 4 === 3 ? 'milk' : n % 7 === 6 ? 'cone' : 'cheese';
-        if (rnd() < 0.5) put(id, a, road + off, rnd() * 6.28, 1); else put(id, road + off, a, rnd() * 6.28, 1);
-      }
-      for (let n = 0; n < 24; n++) { const x = jit(HALF - 8), z = jit(HALF - 8); wanderers(FAMS, 1, x, z, 6); }
+      if (rnd() < 0.5) wanderers(FAMS, 1, cx + jit(14), cz + jit(14), 6);
       // 出生点周围的“新手粮仓”：大量小零食 + 小奶家人 + 行人，保证开局能快速长大
-      spawnPts().forEach(([sx, sz]) => {
-        const vert = RC.indexOf(sx) >= 0;
-        const at = (along, side) => (vert ? [sx + side, sz + along] : [sx + along, sz + side]);
+      if (SPAWN_BLOCKS.some(([a, b]) => a === i && b === j)) {
+        const at = (along, side) => [ex + side, cz + along];
         for (let n = 0; n < 70; n++) { const [x, z] = at(jit(26), jit(4.3)); put(pick(['cheese', 'cheese', 'cheese', 'milk', 'milk', 'cone', 'pot', 'hydrant', 'trash', 'mailbox']), x, z, rnd() * 6.28, 1); }
         for (let n = 0; n < 14; n++) { const [x, z] = at(jit(22), jit(3.5)); wanderers(['naidou', 'naidan', 'pigeon', 'naidou', 'naidan'], 1, x, z, 3); }
         for (let n = 0; n < 8; n++) { const [x, z] = at(jit(30), jit(3.5)); wanderers(['p1', 'p2', 'p3', 'naigou', 'naitu', 'naifen'], 1, x, z, 4); }
-      });
+      }
+      return kind;
     }
 
-    /* ---------- build world (lazy, on first open) ---------- */
-    const _o3 = new THREE.Object3D(), dirty = {};
+    /* ---------- world rendering: instance pools + chunk streaming ---------- */
+    const _o3 = new THREE.Object3D(), _col = new THREE.Color(), dirty = new Set(), pools = {};
+    let worldGroup = null, ground = null, roadsV = [], roadsH = [], roadAt = null;
+    const NROAD = 25; // road strips per direction (covers the max load radius)
+    function makePool(id, geo, mat, cap, colored) {
+      const m = new THREE.InstancedMesh(geo, mat, cap);
+      m.frustumCulled = false; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.count = 0;
+      if (colored) { for (let i = 0; i < cap; i++) m.setColorAt(i, _col.set(0xffffff)); }
+      worldGroup.add(m);
+      return { id, mesh: m, cap, hi: 0, free: [], colored };
+    }
+    function grow(p) {
+      const old = p.mesh, cap = p.cap * 2, m = new THREE.InstancedMesh(old.geometry, old.material, cap);
+      m.frustumCulled = false; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      m.instanceMatrix.array.set(old.instanceMatrix.array);
+      if (p.colored) { for (let i = 0; i < cap; i++) m.setColorAt(i, _col.set(0xffffff)); m.instanceColor.array.set(old.instanceColor.array); }
+      worldGroup.remove(old); old.dispose(); worldGroup.add(m); p.mesh = m; p.cap = cap; m.count = p.hi;
+    }
+    const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
+    function alloc(p) {
+      if (p.free.length) return p.free.pop();
+      if (p.hi >= p.cap) grow(p);
+      const i = p.hi++; p.mesh.count = p.hi; return i;
+    }
+    function freeInst(p, i) {
+      p.mesh.setMatrixAt(i, ZERO); dirty.add(p); p.free.push(i);
+    }
     function setMat(o) {
+      if (o.idx < 0) return;
       const s = o.dead && !o.eat ? 0 : o.sc * o.t.base * (o.k === undefined ? 1 : o.k);
       _o3.position.set(o.x, o.y, o.z); _o3.rotation.set(o.rx || 0, o.ry, o.rz || 0); _o3.scale.setScalar(Math.max(1e-4, s)); _o3.updateMatrix();
-      meshes[o.t.id].setMatrixAt(o.idx, _o3.matrix); dirty[o.t.id] = true;
+      const p = pools[o.t.id]; p.mesh.setMatrixAt(o.idx, _o3.matrix); dirty.add(p);
     }
-    function flushMats() { for (const id in dirty) { if (dirty[id]) { meshes[id].instanceMatrix.needsUpdate = true; dirty[id] = false; } } }
-    let worldGroup = null;
-    function buildWorld() {
-      rs = 20261203; grid = []; objs = []; movers = []; blockTiles.length = 0;
-      if (worldGroup) { tsScene.remove(worldGroup); worldGroup.traverse((m) => { if (m.geometry) m.geometry.dispose(); }); }
+    function flushMats() { dirty.forEach((p) => { p.mesh.instanceMatrix.needsUpdate = true; if (p.colored && p.mesh.instanceColor) p.mesh.instanceColor.needsUpdate = true; }); dirty.clear(); }
+    function initWorld() {
+      if (worldGroup) return;
       worldGroup = new THREE.Group(); tsScene.add(worldGroup);
-      for (let i = 0; i < NB; i++) for (let j = 0; j < NB; j++) fillBlock(i, j);
-      genStreets();
-      // ground + roads + block tiles
-      const ground = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshStandardMaterial({ color: 0x8FD16A, roughness: 1 }));
+      ground = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), new THREE.MeshStandardMaterial({ color: 0x8FD16A, roughness: 1 }));
       ground.rotation.x = -Math.PI / 2; worldGroup.add(ground);
-      const mkRoadMat = () => { const tx = makeCanvasTex(64, 128, (g, w, h) => { g.fillStyle = '#5B6070'; g.fillRect(0, 0, w, h); g.fillStyle = '#FFD34D'; g.fillRect(w / 2 - 2, 0, 4, h * 0.5); g.fillStyle = '#ECEFF4'; g.fillRect(2, 0, 3, h); g.fillRect(w - 5, 0, 3, h); }, { wrapT: true }); tx.repeat.set(1, L / RW / 1.2); return new THREE.MeshStandardMaterial({ map: tx, roughness: 0.95 }); };
-      const roadGeo = new THREE.PlaneGeometry(RW, L + RW); roadGeo.rotateX(-Math.PI / 2);
+      // roads: long strips re-centred on the player's block; texture period divides P so snapping is seamless
+      const len = NROAD * P;
+      const mkRoadMat = () => { const tx = makeCanvasTex(64, 128, (g, w, h) => { g.fillStyle = '#5B6070'; g.fillRect(0, 0, w, h); g.fillStyle = '#FFD34D'; g.fillRect(w / 2 - 2, 0, 4, h * 0.5); g.fillStyle = '#ECEFF4'; g.fillRect(2, 0, 3, h); g.fillRect(w - 5, 0, 3, h); }, { wrapT: true }); tx.repeat.set(1, len / (P / 4)); return new THREE.MeshStandardMaterial({ map: tx, roughness: 0.95 }); };
+      const roadGeo = new THREE.PlaneGeometry(RW, len); roadGeo.rotateX(-Math.PI / 2);
       const rmA = mkRoadMat(), rmB = mkRoadMat();
-      RC.forEach((c) => { const a = new THREE.Mesh(roadGeo, rmA); a.position.set(c, 0.02, 0); worldGroup.add(a); const b = new THREE.Mesh(roadGeo, rmB); b.rotation.y = Math.PI / 2; b.position.set(0, 0.022, c); worldGroup.add(b); });
-      const k = kit();
-      blockTiles.forEach(([cx, cz, fill]) => { k.box(0xD9D4CC, cx, 0.06, cz, BL, 0.12, BL).box(fill, cx, 0.1, cz, BL - 6, 0.12, BL - 6); });
-      RC.forEach((a) => RC.forEach((b) => k.box(0x5B6070, a, 0.03, b, RW, 0.02, RW)));
-      for (let s = -1; s <= 1; s += 2) { k.box(0x3E9A4A, 0, 0.7, s * (HALF + 1.2), L + 4, 1.4, 1.6).box(0x3E9A4A, s * (HALF + 1.2), 0.7, 0, 1.6, 1.4, L + 4); }
-      for (let n = 0; n < 260; n++) { const a = rnd() * Math.PI * 2, d = HALF + 8 + rnd() * 90, x = Math.cos(a) * d * 1.2, z = Math.sin(a) * d * 1.2; if (Math.abs(x) < HALF + 5 && Math.abs(z) < HALF + 5) continue; const h = 6 + rnd() * 10; k.cyl(0x8B5A2B, x, h * 0.15, z, h * 0.06, h * 0.3).cone(rnd() < 0.5 ? 0x2E8B57 : 0x3FA34D, x, h * 0.6, z, h * 0.32, h * 0.8); }
-      const tiles = new THREE.Mesh(k.build(), matStd); worldGroup.add(tiles);
-      // instanced objects
-      meshes = {};
-      const byType = {};
-      objs.forEach((o) => { (byType[o.t.id] || (byType[o.t.id] = [])).push(o); o.home = [o.x, o.z]; });
-      Object.keys(byType).forEach((id) => {
-        const t = T[id], list = byType[id];
-        const m = new THREE.InstancedMesh(t.geo(), t.glass ? matGlass : matStd, list.length);
-        m.frustumCulled = false; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        meshes[id] = m; worldGroup.add(m);
-        list.forEach((o, i) => { o.idx = i; });
+      for (let n = 0; n < NROAD; n++) {
+        const a = new THREE.Mesh(roadGeo, rmA); worldGroup.add(a); roadsV.push(a);
+        const b = new THREE.Mesh(roadGeo, rmB); b.rotation.y = Math.PI / 2; worldGroup.add(b); roadsH.push(b);
+      }
+      // block tiles + intersections: unit boxes with per-instance colour
+      const tg = new THREE.BoxGeometry(1, 1, 1); tg.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(tg.attributes.position.count * 3).fill(1), 3));
+      pools.__tile = makePool('__tile', tg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), 512, true); // own material: r149 shares one program per material
+      Object.keys(T).forEach((id) => { const t = T[id]; pools[id] = makePool(id, t.geo(), t.glass ? matGlass : matStd, 32, false); });
+    }
+    function placeRoads(ci, cj) {
+      if (roadAt && roadAt[0] === ci && roadAt[1] === cj) return; roadAt = [ci, cj];
+      const h = (NROAD - 1) / 2;
+      for (let n = 0; n < NROAD; n++) { roadsV[n].position.set(roadC(ci - h - 1 + n), 0.02, cj * P); roadsH[n].position.set(ci * P, 0.022, roadC(cj - h - 1 + n)); }
+      ground.position.set(ci * P, 0, cj * P);
+    }
+    function tileInst(ch, color, x, y, z, sx, sy, sz) {
+      const p = pools.__tile, i = alloc(p);
+      _o3.position.set(x, y, z); _o3.rotation.set(0, 0, 0); _o3.scale.set(sx, sy, sz); _o3.updateMatrix();
+      p.mesh.setMatrixAt(i, _o3.matrix); p.mesh.setColorAt(i, _col.set(color)); dirty.add(p); ch.tiles.push(i);
+    }
+    /* chunks: key -> { i, j, key, tiers: [bigList|null, smallList|null], tiles: [] } */
+    const chunks = new Map();
+    const ckey = (i, j) => (i + 32768) * 65536 + (j + 32768);
+    function loadTier(ch, tier) {
+      if (ch.tiers[tier]) return;
+      rs = hash2(ch.i, ch.j) || 1;
+      const list = []; gen = { ch, tier, seq: 0, list };
+      const kind = fillBlock(ch.i, ch.j);
+      gen = null; ch.tiers[tier] = list;
+      if (tier === 0) { // ground tiles belong to the big tier
+        const cx = ch.i * P, cz = ch.j * P;
+        tileInst(ch, 0xD9D4CC, cx, 0.06, cz, BL, 0.12, BL); tileInst(ch, FILL[kind], cx, 0.1, cz, BL - 6, 0.12, BL - 6);
+        tileInst(ch, 0x5B6070, roadC(ch.i), 0.03, roadC(ch.j), RW, 0.02, RW);
+      }
+      for (let n = 0; n < list.length; n++) {
+        const o = list[n];
+        o.idx = alloc(pools[o.t.id]);
+        if (o.mv) { moverPos(o, 0); o.home = [o.x, o.z]; movers.push(o); }
+        setMat(o); gridAdd(o);
+      }
+    }
+    function removeObj(o) {
+      if (o.gone) return; o.gone = true;
+      if (o.eat) return; // freed when the swallow animation ends
+      gridDel(o); o.dead = true;
+      if (o.idx >= 0) { freeInst(pools[o.t.id], o.idx); o.idx = -1; }
+    }
+    function unloadTier(ch, tier) {
+      const list = ch.tiers[tier]; if (!list) return;
+      for (let n = 0; n < list.length; n++) removeObj(list[n]);
+      ch.tiers[tier] = null;
+      if (tier === 0) { const p = pools.__tile; ch.tiles.forEach((i) => freeInst(p, i)); ch.tiles.length = 0; }
+    }
+    function unloadAll() { chunks.forEach((ch) => { unloadTier(ch, 0); unloadTier(ch, 1); }); chunks.clear(); movers.length = 0; grid.clear(); roadAt = null; }
+    let loadR = 2, smallR = 2;
+    // which tiers each chunk needs: big around the player (radius loadR), small around the player (smallR) and around every rival
+    function updateChunks(force) {
+      const ci = Math.round(player.x / P), cj = Math.round(player.z / P);
+      placeRoads(ci, cj);
+      const want = new Map();
+      const need = (i, j, tier) => { const k = ckey(i, j); const w = want.get(k) || [false, false, i, j, 0]; w[tier] = true; w[4] = Math.max(Math.abs(i - ci), Math.abs(j - cj)); want.set(k, w); };
+      for (let i = ci - loadR; i <= ci + loadR; i++) for (let j = cj - loadR; j <= cj + loadR; j++) { need(i, j, 0); if (Math.max(Math.abs(i - ci), Math.abs(j - cj)) <= smallR) need(i, j, 1); }
+      eaters.forEach((e) => { if (e.isP) return; const ei = Math.round(e.x / P), ej = Math.round(e.z / P); for (let i = ei - 1; i <= ei + 1; i++) for (let j = ej - 1; j <= ej + 1; j++) { need(i, j, 0); need(i, j, 1); } });
+      // unload (with one chunk of hysteresis)
+      chunks.forEach((ch, k) => {
+        const w = want.get(k);
+        if (w) return;
+        const d = Math.max(Math.abs(ch.i - ci), Math.abs(ch.j - cj));
+        const nearRival = eaters.some((e) => !e.isP && Math.max(Math.abs(ch.i - Math.round(e.x / P)), Math.abs(ch.j - Math.round(e.z / P))) <= 2);
+        if (d > loadR + 1 && !nearRival) { unloadTier(ch, 0); unloadTier(ch, 1); chunks.delete(k); }
       });
-      objs.forEach((o) => { if (o.mv && o.mv.ax) o.mv.a = o.mv.ax === 'x' ? o.x : o.z; moverPos(o, 0); setMat(o); gridAdd(o); });
-      flushMats();
+      chunks.forEach((ch, k) => { const w = want.get(k); if (w && !w[1] && ch.tiers[1]) { const d = Math.max(Math.abs(ch.i - ci), Math.abs(ch.j - cj)); const nearRival = eaters.some((e) => !e.isP && Math.max(Math.abs(ch.i - Math.round(e.x / P)), Math.abs(ch.j - Math.round(e.z / P))) <= 2); if (d > smallR + 1 && !nearRival) unloadTier(ch, 1); } });
+      // load nearest first, limited per frame
+      const todo = [];
+      want.forEach((w, k) => { const ch = chunks.get(k); for (let tier = 0; tier < 2; tier++) if (w[tier] && !(ch && ch.tiers[tier])) todo.push([w[4] + tier * 0.5, k, w[2], w[3], tier]); });
+      if (!todo.length) return;
+      todo.sort((a, b) => a[0] - b[0]);
+      const lim = force ? 1e9 : 4;
+      for (let n = 0; n < todo.length && n < lim; n++) {
+        const [, k, i, j, tier] = todo[n];
+        let ch = chunks.get(k); if (!ch) { ch = { i, j, key: k, tiers: [null, null], tiles: [] }; chunks.set(k, ch); }
+        loadTier(ch, tier);
+      }
+      // drop movers whose chunk is gone, or which wandered far away
+      const far = (loadR + 1.5) * P;
+      for (let n = movers.length - 1; n >= 0; n--) {
+        const o = movers[n];
+        if (!o.gone && !o.eat && (Math.abs(o.x - player.x) > far || Math.abs(o.z - player.z) > far)) { if (!eaters.some((e) => !e.isP && Math.hypot(e.x - o.x, e.z - o.z) < 2 * P)) removeObj(o); }
+        if (o.gone && !o.eat) { movers[n] = movers[movers.length - 1]; movers.pop(); }
+      }
     }
 
     /* ---------- movers: walkers, cars, wanderers ---------- */
@@ -5606,9 +5705,9 @@ function boot() {
       if (o.flee > 0) {
         o.flee -= dt;
         let nx = o.x + o.vx * sp * 2.4 * dt, nz = o.z + o.vz * sp * 2.4 * dt;
-        [nx, nz] = pushOut(clamp(nx, -HALF + 1, HALF - 1), clamp(nz, -HALF + 1, HALF - 1), 0.3 * o.size);
+        [nx, nz] = pushOut(nx, nz, 0.3 * o.size);
         o.x = nx; o.z = nz; o.ry = Math.atan2(o.vx, o.vz); o.ph += dt * 16; o.y = Math.abs(Math.sin(o.ph)) * 0.12 * o.size;
-        if (o.flee <= 0 && mv.hb) o.mv = { area: [o.x - 12, o.z - 12, o.x + 12, o.z + 12], tx: o.x, tz: o.z, wait: 0.5 };
+        if (o.flee <= 0 && (mv.hb || mv.ax)) o.mv = { area: [o.x - 12, o.z - 12, o.x + 12, o.z + 12], tx: o.x, tz: o.z, wait: 0.5 };
         return;
       }
       if (mv.hb) { // walk around a block's sidewalk
@@ -5617,16 +5716,13 @@ function boot() {
         let x, z, ry;
         if (e === 0) { x = u; z = hb; ry = Math.PI / 2; } else if (e === 1) { x = hb; z = -u; ry = Math.PI; } else if (e === 2) { x = -u; z = -hb; ry = -Math.PI / 2; } else { x = -hb; z = u; ry = 0; }
         o.x = mv.cx + x; o.z = mv.cz + z; o.ry = mv.dir > 0 ? ry : ry + Math.PI; o.ph += dt * 9; o.y = Math.abs(Math.sin(o.ph)) * 0.05;
-      } else if (mv.ax) { // car on a road lane
+      } else if (mv.ax) { // car on a road lane, may turn at crossings
         const a0 = mv.a; mv.a += mv.dir * sp * dt;
-        for (let i = 0; i < RC.length; i++) {
-          const c = RC[i];
-          if ((a0 - c) * (mv.a - c) <= 0 && dt > 0 && rnd() < 0.3) {
-            const fOld = mv.ax === 'x' ? o.z : o.x;
-            mv.ax = mv.ax === 'x' ? 'z' : 'x'; mv.road = RC[i]; mv.dir = rnd() < 0.5 ? 1 : -1; mv.a = fOld; break;
-          }
+        const k0 = Math.floor((a0 - P / 2) / P), k1 = Math.floor((mv.a - P / 2) / P);
+        if (k0 !== k1 && dt > 0 && rnd() < 0.3) {
+          const c = roadC(Math.max(k0, k1)), fOld = mv.ax === 'x' ? o.z : o.x;
+          mv.ax = mv.ax === 'x' ? 'z' : 'x'; mv.road = c; mv.dir = rnd() < 0.5 ? 1 : -1; mv.a = fOld;
         }
-        if (Math.abs(mv.a) > HALF - 3) { mv.dir *= -1; mv.a = clamp(mv.a, -HALF + 3, HALF - 3); }
         const f = mv.road + mv.dir * 2.4 * (mv.ax === 'x' ? 1 : -1);
         if (mv.ax === 'x') { o.x = mv.a; o.z = f; o.ry = mv.dir > 0 ? Math.PI / 2 : -Math.PI / 2; } else { o.x = f; o.z = mv.a; o.ry = mv.dir > 0 ? 0 : Math.PI; }
       } else if (mv.area) { // wander inside an area
@@ -5634,7 +5730,7 @@ function boot() {
         const dx = mv.tx - o.x, dz = mv.tz - o.z, d = Math.hypot(dx, dz);
         if (d < 0.4 || dt === 0) { mv.wait = 0.8 + rnd() * 2.5; mv.tx = mv.area[0] + rnd() * (mv.area[2] - mv.area[0]); mv.tz = mv.area[1] + rnd() * (mv.area[3] - mv.area[1]); return; }
         let nx = o.x + dx / d * sp * dt, nz = o.z + dz / d * sp * dt;
-        [nx, nz] = pushOut(clamp(nx, -HALF + 1, HALF - 1), clamp(nz, -HALF + 1, HALF - 1), 0.3 * o.size);
+        [nx, nz] = pushOut(nx, nz, 0.3 * o.size);
         if (Math.hypot(nx - o.x, nz - o.z) < sp * dt * 0.3) mv.wait = 0.2, mv.tx = o.x + jit(6), mv.tz = o.z + jit(6);
         o.x = nx; o.z = nz; o.ry = Math.atan2(dx, dz); o.ph += dt * (o.t.cat === 'family' ? 10 : 6);
         o.y = o.t.cat === 'family' ? Math.abs(Math.sin(o.ph)) * 0.12 * o.size : 0;
@@ -5644,9 +5740,9 @@ function boot() {
     function updateMovers(dt) {
       for (let i = 0; i < movers.length; i++) {
         const o = movers[i]; if (o.dead) continue;
-        const c0 = cellOf(o.x) + cellOf(o.z) * GN;
+        const cx0 = cellOf(o.x), cz0 = cellOf(o.z);
         moverPos(o, dt);
-        if (cellOf(o.x) + cellOf(o.z) * GN !== c0) { gridDel(o); gridAdd(o); }
+        if (cellOf(o.x) !== cx0 || cellOf(o.z) !== cz0) { gridDel(o); gridAdd(o); }
         setMat(o);
       }
     }
@@ -5697,10 +5793,9 @@ function boot() {
       return { isEater: true, kind, name, color, isP, root, parts, sh, ring, tag, s: 1, M: 1, vs: 1, x: 0, z: 0, yaw: 0, vx: 0, vz: 0, inv: 0, chomp: 0, ph: 0, score: 0, eaten: 0, cats: {}, ai: { think: 0, tx: 0, tz: 0, stuck: 0, lx: 0, lz: 0, detour: 0 } };
     }
     let eaters = [], player = null, eatingList = [], respawnQ = [];
-    const spawnPts = () => { const m1 = (RC[1] + RC[2]) / 2, m6 = (RC[5] + RC[6]) / 2; return [[RC[1], m1], [RC[6], m6], [m6, RC[1]], [m1, RC[6]]]; };
     function safeSpawn(avoid) {
       let best = null, bd = -1;
-      for (let n = 0; n < 14; n++) { const x = pick(RC), z = jit(HALF - 8), sw = rnd() < 0.5; const p = sw ? [z, x] : [x, z]; let d = 1e9; eaters.forEach((e) => { if (e !== avoid) d = Math.min(d, Math.hypot(e.x - p[0], e.z - p[1]) / Math.max(1, e.s)); }); if (d > bd) { bd = d; best = p; } }
+      for (let n = 0; n < 14; n++) { const ang = rnd() * 6.28, dd = 60 + rnd() * 50; let x = player.x + Math.cos(ang) * dd, z = player.z + Math.sin(ang) * dd; if (rnd() < 0.5) x = roadC(Math.round((x - P / 2) / P)); else z = roadC(Math.round((z - P / 2) / P)); const p = [x, z]; let d = 1e9; eaters.forEach((e) => { if (e !== avoid) d = Math.min(d, Math.hypot(e.x - p[0], e.z - p[1]) / Math.max(1, e.s)); }); if (d > bd) { bd = d; best = p; } }
       return best;
     }
 
@@ -5719,20 +5814,24 @@ function boot() {
         if (k >= 1) {
           eatingList.splice(i, 1); o.eat = null; o.k = undefined; o.rx = 0; setMat(o);
           gain(e, o);
-          if (o.t.size < 6) respawnQ.push({ o, at: tsClock + (o.t.size < 1.6 ? 7 + rnd() * 6 : 16 + rnd() * 10) });
+          if (o.gone) { if (o.idx >= 0) { freeInst(pools[o.t.id], o.idx); o.idx = -1; } }
+          else if (o.t.size >= 6) eatenBig.add(o.key);
+          else respawnQ.push({ o, at: tsClock + (o.t.size < 1.6 ? 7 + rnd() * 6 : 16 + rnd() * 10) });
         }
       }
     }
     function gain(e, o) {
       const before = lvOf(e.s);
-      e.M += valueOf(o.size) * (e.isP ? 1 : RIVAL_GAIN * clamp(Math.sqrt(player.s / e.s), 1, 1.8)); e.s = Math.sqrt(e.M);
+      // infinite city: tiny snacks are worth less to a giant, and growth saturates around 50-70m
+      const dim = clamp(o.size / (0.12 * e.s), 0.15, 1) / (1 + Math.pow(e.s / 45, 4));
+      e.M += valueOf(o.size) * dim * (e.isP ? 1 : RIVAL_GAIN * clamp(Math.sqrt(player.s / e.s), 0.6, 1.8)); e.s = Math.sqrt(e.M);
       e.score += Math.round(o.size * o.size * 10 + 5); e.eaten++; e.cats[o.t.cat] = (e.cats[o.t.cat] || 0) + 1;
       if (!e.isP) return;
       onPlayerEat(o, before, lvOf(e.s));
     }
     function updateRespawn() {
       for (let i = respawnQ.length - 1; i >= 0; i--) {
-        const r = respawnQ[i]; if (tsClock < r.at) continue;
+        const r = respawnQ[i]; if (r.o.gone) { respawnQ.splice(i, 1); continue; } if (tsClock < r.at) continue;
         const o = r.o, [hx, hz] = o.home;
         if (eaters.some((e) => Math.hypot(e.x - hx, e.z - hz) < (o.t.size < 1.6 ? 8 : 25) + e.s * 3)) { r.at = tsClock + 2; continue; }
         respawnQ.splice(i, 1); o.dead = false; o.x = hx; o.z = hz; o.y = 0; o.flee = 0; o.rz = 0; gridAdd(o); setMat(o);
@@ -5754,7 +5853,7 @@ function boot() {
       e.mouthTarget = near || e.chomp > 0.2 ? 1 : 0.05;
     }
     function eatEater(a, b) {
-      a.M += b.M * 0.45; a.s = Math.sqrt(a.M); a.score += Math.round(b.s * b.s * 30); a.eaten++; a.cats.rival = (a.cats.rival || 0) + 1; a.chomp = 1;
+      a.M += b.M * 0.45; a.s = Math.sqrt(a.M); a.score += Math.round(b.s * b.s * 30); a.eaten++; a.cats.rival = (a.cats.rival || 0) + 1; a.chomp = 1; a.ai.ign = b; a.ai.ignT = tsClock + 10;
       b.M = Math.max(1, b.M * 0.5); b.s = Math.sqrt(b.M); b.vs = b.s; b.inv = 3;
       const p = safeSpawn(b); b.x = p[0]; b.z = p[1]; b.vx = b.vz = 0;
       if (b.isP) { banner('被' + a.name + '吞掉了！', '体型缩水一半 · 3秒无敌'); shake = 1; sfx.crash(); }
@@ -5768,14 +5867,16 @@ function boot() {
       eaters.forEach((o) => {
         if (o === e) return; const d = Math.hypot(o.x - e.x, o.z - e.z);
         if (o.s >= e.s * 1.18 && d < 6 + o.s * 4 && e.inv <= 0) { fx += (e.x - o.x) / (d + 0.1); fz += (e.z - o.z) / (d + 0.1); threat = true; }
-        else if (e.s >= o.s * 1.18 && o.inv <= 0 && d < 8 + e.s * 5 && d < pd) { prey = o; pd = d; }
+        else if (e.s >= o.s * 1.18 && e.s < o.s * 3 && o.inv <= 0 && !(A.ign === o && tsClock < A.ignT) && d < 8 + e.s * 5 && d < pd) { prey = o; pd = d; }
       });
       if (threat) { A.tx = e.x + fx * 30; A.tz = e.z + fz * 30; return; }
       if (prey && rnd() < 0.8) { A.tx = prey.x; A.tz = prey.z; return; }
       const R = Math.max(14, e.s * 9); query(e.x, e.z, R, tmpA);
       let best = null, bs = 0;
       for (let i = 0; i < tmpA.length; i++) { const o = tmpA[i]; if (o.dead || o.size > e.s * EAT) continue; const d = Math.hypot(o.x - e.x, o.z - e.z); const sc = valueOf(o.size) / (d + e.s * 1.5); if (sc > bs) { bs = sc; best = o; } }
-      if (best) { A.tx = best.x; A.tz = best.z; } else { A.tx = jit(HALF * 0.8); A.tz = jit(HALF * 0.8); }
+      if (best) { A.tx = best.x; A.tz = best.z; } else { A.tx = e.x + jit(60); A.tz = e.z + jit(60); }
+      // leash: stay inside the streamed area around the player (the city is infinite)
+      if (!e.isP && Math.max(Math.abs(e.x - player.x), Math.abs(e.z - player.z)) > (loadR - 0.6) * P) { A.tx = player.x + jit(40); A.tz = player.z + jit(40); }
     }
     function eaterMove(e, dt, ix, iz) {
       const spd = 3.2 + 2.6 * Math.pow(e.s, 0.8);
@@ -5789,7 +5890,6 @@ function boot() {
       }
       e.vx = damp(e.vx, ix * spd, 9, dt); e.vz = damp(e.vz, iz * spd, 9, dt);
       let nx = e.x + e.vx * dt, nz = e.z + e.vz * dt;
-      const lim = HALF - e.s * 0.4; nx = clamp(nx, -lim, lim); nz = clamp(nz, -lim, lim);
       [nx, nz] = pushOut(nx, nz, e.s * 0.38, e);
       e.x = nx; e.z = nz;
       const sp = Math.hypot(e.vx, e.vz);
@@ -5821,7 +5921,7 @@ function boot() {
     /* ---------- camera ---------- */
     let camS = 1, shake = 0, narrow = false;
     function updateCam(dt, intro, t) {
-      camS = damp(camS, player.s, 1.6, dt);
+      camS = damp(camS, Math.min(player.s, 70), 1.6, dt);
       const k = clamp(Math.log(camS) / Math.log(48), 0, 1);
       const pitch = (40 + 24 * k) * Math.PI / 180, dist = (narrow ? 6.8 : 5.6) * Math.pow(camS, 0.92) + 2;
       const tx = player.x + player.vx * 0.12, tz = player.z + player.vz * 0.12 + (intro ? dist * 0.42 : 0), ty = 0.55 * player.vs;
@@ -5829,7 +5929,10 @@ function boot() {
       tsCam.position.set(tx + Math.sin(yaw) * Math.cos(pitch) * dist, ty + Math.sin(pitch) * dist, tz + Math.cos(yaw) * Math.cos(pitch) * dist);
       if (shake > 0) { shake = Math.max(0, shake - dt * 2.5); const a = shake * 0.08 * dist; tsCam.position.x += jit(a); tsCam.position.y += jit(a); }
       tsCam.lookAt(tx, ty, tz);
-      tsScene.fog.near = dist * 2.2; tsScene.fog.far = dist * 7 + 120;
+      loadR = clamp(Math.ceil(dist * 2.4 / P) + 1, 3, 7); smallR = clamp(Math.ceil(dist * 1.2 / P) + 1, 2, 3);
+      // fog is measured from the camera: keep the player clear and hide the edge of the streamed city
+      const far = Math.min(dist * 7 + 120, dist + (loadR - 0.5) * P);
+      tsScene.fog.far = far; tsScene.fog.near = Math.min(dist * 2.2, dist + (far - dist) * 0.35);
       tsCam.near = Math.max(0.1, dist * 0.06); tsCam.far = dist * 12 + 600; tsCam.updateProjectionMatrix();
     }
     function resizeTs() { const w = window.innerWidth, h = window.innerHeight; tsCam.aspect = w / h; narrow = tsCam.aspect < 0.75; tsCam.fov = narrow ? 68 : 55; tsCam.updateProjectionMatrix(); }
@@ -5899,18 +6002,18 @@ function boot() {
       });
     }
     function resetGame() {
-      if (!worldBuilt) { buildWorld(); worldBuilt = true; }
-      else { objs.forEach((o) => { if (o.dead || o.eat) { o.dead = false; o.eat = null; o.k = undefined; o.rx = 0; o.x = o.home[0]; o.z = o.home[1]; o.y = 0; gridAdd(o); } o.flee = 0; setMat(o); }); flushMats(); }
-      eatingList.length = 0; respawnQ.length = 0; firstTypes = {};
+      initWorld();
+      eatingList.forEach((o) => { o.eat = null; }); eatingList.length = 0; respawnQ.length = 0; firstTypes = {};
+      unloadAll(); eatenBig.clear();
       if (!eaters.length) {
         player = makeEater('mouse', '奶鼠', '#F4D65E', true);
         eaters = [player, makeEater('nailong', '奶龙', '#F7B500', false), makeEater('naiwa', '奶蛙', '#5DC24A', false), makeEater('naifen', '奶粉', '#EA6A8A', false)];
       }
       const sp = spawnPts();
       eaters.forEach((e, i) => { e.M = 1; e.s = 1; e.vs = 1; e.x = sp[i][0]; e.z = sp[i][1]; e.vx = e.vz = 0; e.yaw = 0; e.score = 0; e.eaten = 0; e.cats = {}; e.inv = 0; e.chomp = 0; e.ai.think = 0; });
+      loadR = 3; smallR = 2; updateChunks(true); flushMats();
       timeLeft = GAME_T; camS = 1; lastLv = 0; tsPaused = false;
     }
-    let worldBuilt = false;
     function showOnly(id) { ['tsIntro', 'tsPaused', 'tsOver'].forEach((s) => { q$(s).hidden = s !== id; }); }
     function open() {
       ensureAudio(); active = true; resizeTs();
@@ -5945,12 +6048,12 @@ function boot() {
         updateMovers(dt);
         eaters.forEach((e) => { eaterMove(e, dt, ix, iz); eaterEat(e, dt); });
         for (let i = 0; i < eaters.length; i++) for (let j = 0; j < eaters.length; j++) { const a = eaters[i], b = eaters[j]; if (a !== b && b.inv <= 0 && a.s >= b.s * 1.18 && Math.hypot(a.x - b.x, a.z - b.z) < a.s * 0.75 + b.s * 0.3) eatEater(a, b); }
-        updateEating(dt); updateRespawn();
+        updateEating(dt); updateRespawn(); updateChunks();
         hudT -= dt; if (hudT <= 0) { hudT = 0.2; updateHud(); updateTags(); }
         updateArrows(dt);
         if (timeLeft <= 0) finish();
         bgmTick();
-      } else if (tsState !== 'play') { updateMovers(dt * 0.6); updateEating(dt); }
+      } else if (tsState !== 'play') { updateMovers(dt * 0.6); updateEating(dt); updateChunks(); }
       if (bannerT > 0) { bannerT -= dt; if (bannerT <= 0) q$('tsBanner').hidden = true; }
       eaters.forEach((e) => poseEater(e, play || tsState !== 'play' ? dt : 0, tsClock));
       flushMats();
@@ -6005,8 +6108,8 @@ function boot() {
     q$('tsHomeBtn').addEventListener('click', close);
     return {
       get active() { return active; }, frame: frameTs, open, close, start,
-      test: { auto(v) { autopilot = !!v; }, info() { return { state: tsState, t: +timeLeft.toFixed(1), eaters: eaters.map((e) => ({ n: e.name, s: +e.s.toFixed(2), sc: e.score, cats: e.cats })), objs: objs.length, alive: objs.filter((o) => !o.dead).length, calls: renderer.info.render.calls, tris: renderer.info.render.triangles }; },
-        tris() { return Object.keys(meshes).map((id) => [id, meshes[id].count, meshes[id].geometry.attributes.position.count / 3 * meshes[id].count]).sort((a, b) => b[2] - a[2]).slice(0, 14).map((a) => a.join(':')).join(' '); },
+      test: { auto(v) { autopilot = !!v; }, info() { return { state: tsState, t: +timeLeft.toFixed(1), eaters: eaters.map((e) => ({ n: e.name, s: +e.s.toFixed(2), sc: e.score, cats: e.cats })), chunks: chunks.size, movers: movers.length, inst: Object.keys(pools).reduce((a, k) => a + pools[k].hi - pools[k].free.length, 0), loadR, pos: [Math.round(player.x), Math.round(player.z)], calls: renderer.info.render.calls, tris: renderer.info.render.triangles }; },
+        tris() { return Object.keys(pools).map((id) => [id, pools[id].hi - pools[id].free.length, pools[id].mesh.geometry.attributes.position.count / 3 * (pools[id].hi - pools[id].free.length)]).sort((a, b) => b[2] - a[2]).slice(0, 14).map((a) => a.join(':')).join(' '); },
         sim(sec) { for (let i = 0; i < sec * 30; i++) frameTs(1 / 30, true); return this.info(); } }
     };
   })();
