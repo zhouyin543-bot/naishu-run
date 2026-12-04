@@ -277,6 +277,13 @@ body{margin:0;background:var(--sky);color:var(--ink);font-family:var(--f-body);t
 .ts-final .ts-sc{font-size:34px;color:var(--ink)}
 #tsOver .stats{grid-template-columns:repeat(3,1fr)}
 #tsPaused .panel{gap:10px}
+
+.ts-arrow{position:fixed;z-index:6;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:2px;pointer-events:none}
+.ts-arrow i{display:block;width:0;height:0;border-top:13px solid transparent;border-bottom:13px solid transparent;border-left:24px solid #F7B500;filter:drop-shadow(0 0 2px #1E2945) drop-shadow(0 0 1px #1E2945)}
+.ts-arrow span{font-size:11px;font-weight:900;color:#fff;background:rgba(30,41,69,.85);padding:2px 7px;border-radius:999px;white-space:nowrap}
+.ts-arrow.danger span{background:#E8453C}
+.ts-arrow.danger{animation:throb .45s ease-in-out infinite alternate}
+.ts-arrow.prey span{background:#2E9E4F}
 </style>
 </head>
 <body>
@@ -485,6 +492,7 @@ body{margin:0;background:var(--sky);color:var(--ink);font-family:var(--f-body);t
   </div>
   <div class="ts-lv"><b id="tsLvName">Lv.1 奶鼠宝宝</b><span class="ts-bar"><i id="tsLvBar"></i></span><small id="tsLvHint"></small></div>
   <div id="tsFloats"></div>
+  <div id="tsArrows"></div>
 </div>
 <div class="ts-joy" id="tsJoy" hidden><i id="tsKnob"></i></div>
 <div class="banner ts-banner" id="tsBanner" hidden><div class="banner-in"><b id="tsBannerT"></b><span id="tsBannerS"></span></div></div>
@@ -5517,12 +5525,20 @@ function boot() {
         const i = Math.floor(rnd() * NB), j = Math.floor(rnd() * NB), hb = BL / 2 - 0.6;
         put(pick(['p1', 'p2', 'p3']), 0, 0, 0, 0.92 + rnd() * 0.16, { cx: BC[i], cz: BC[j], hb, p: rnd() * 8 * hb, dir: rnd() < 0.5 ? 1 : -1 });
       }
-      for (let n = 0; n < 220; n++) { // 路边奶酪、奶瓶、雪糕筒
+      for (let n = 0; n < 420; n++) { // 路边奶酪、奶瓶、雪糕筒
         const road = RC[Math.floor(rnd() * RC.length)], a = jit(HALF - 4), off = jit(4.2);
         const id = n % 4 === 3 ? 'milk' : n % 7 === 6 ? 'cone' : 'cheese';
         if (rnd() < 0.5) put(id, a, road + off, rnd() * 6.28, 1); else put(id, road + off, a, rnd() * 6.28, 1);
       }
       for (let n = 0; n < 24; n++) { const x = jit(HALF - 8), z = jit(HALF - 8); wanderers(FAMS, 1, x, z, 6); }
+      // 出生点周围的“新手粮仓”：大量小零食 + 小奶家人 + 行人，保证开局能快速长大
+      spawnPts().forEach(([sx, sz]) => {
+        const vert = RC.indexOf(sx) >= 0;
+        const at = (along, side) => (vert ? [sx + side, sz + along] : [sx + along, sz + side]);
+        for (let n = 0; n < 70; n++) { const [x, z] = at(jit(26), jit(4.3)); put(pick(['cheese', 'cheese', 'cheese', 'milk', 'milk', 'cone', 'pot', 'hydrant', 'trash', 'mailbox']), x, z, rnd() * 6.28, 1); }
+        for (let n = 0; n < 14; n++) { const [x, z] = at(jit(22), jit(3.5)); wanderers(['naidou', 'naidan', 'pigeon', 'naidou', 'naidan'], 1, x, z, 3); }
+        for (let n = 0; n < 8; n++) { const [x, z] = at(jit(30), jit(3.5)); wanderers(['p1', 'p2', 'p3', 'naigou', 'naitu', 'naifen'], 1, x, z, 4); }
+      });
     }
 
     /* ---------- build world (lazy, on first open) ---------- */
@@ -5670,10 +5686,14 @@ function boot() {
       else { inner = normModel(new THREE.Mesh(FAM[kind](kit()).build(), matStd), 1.35); }
       root.add(inner); tsScene.add(root);
       const sh = new THREE.Mesh(shadowGeo, new THREE.MeshBasicMaterial({ color: 0x1E2945, transparent: true, opacity: 0.22, depthWrite: false })); tsScene.add(sh);
-      let ring = null;
-      if (isP) { ring = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.56, 40), new THREE.MeshBasicMaterial({ color: 0xFFC433, transparent: true, opacity: 0.7, depthTest: false })); ring.geometry.rotateX(-Math.PI / 2); ring.renderOrder = 20; tsScene.add(ring); }
-      let tag = null;
-      if (!isP) { const tx = makeCanvasTex(256, 64, (g, w, h) => { g.font = '700 40px ' + getComputedStyle(document.body).getPropertyValue('--f-display'); g.textAlign = 'center'; g.lineWidth = 8; g.strokeStyle = '#1E2945'; g.strokeText(name, w / 2, 46); g.fillStyle = color; g.fillText(name, w / 2, 46); }); tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: tx, depthTest: false, transparent: true })); tag.renderOrder = 21; tsScene.add(tag); }
+      const ring = new THREE.Mesh(new THREE.RingGeometry(isP ? 0.5 : 0.52, isP ? 0.56 : 0.64, 40), new THREE.MeshBasicMaterial({ color: new THREE.Color(isP ? '#FFC433' : color), transparent: true, opacity: isP ? 0.7 : 0.9, depthTest: false }));
+      ring.geometry.rotateX(-Math.PI / 2); ring.renderOrder = 20; tsScene.add(ring);
+      let tag = null; const ts = { text: name, col: color, bg: 'rgba(30,41,69,.82)' };
+      if (!isP) {
+        const font = getComputedStyle(document.body).getPropertyValue('--f-display');
+        const tx = makeCanvasTex(320, 96, (g, w, h) => { g.font = '700 38px ' + font; const tw = Math.min(w - 8, g.measureText(ts.text).width + 34); g.fillStyle = ts.bg; rr(g, (w - tw) / 2, 8, tw, 56, 26); g.fill(); g.lineWidth = 4; g.strokeStyle = ts.col; g.stroke(); g.textAlign = 'center'; g.fillStyle = '#fff'; g.fillText(ts.text, w / 2, 50); g.fillStyle = ts.col; g.beginPath(); g.moveTo(w / 2 - 14, 64); g.lineTo(w / 2 + 14, 64); g.lineTo(w / 2, 86); g.closePath(); g.fill(); });
+        tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: tx, depthTest: false, transparent: true })); tag.renderOrder = 21; tsScene.add(tag); tag.userData.ts = ts; tag.userData.tex = tx;
+      }
       return { isEater: true, kind, name, color, isP, root, parts, sh, ring, tag, s: 1, M: 1, vs: 1, x: 0, z: 0, yaw: 0, vx: 0, vz: 0, inv: 0, chomp: 0, ph: 0, score: 0, eaten: 0, cats: {}, ai: { think: 0, tx: 0, tz: 0, stuck: 0, lx: 0, lz: 0, detour: 0 } };
     }
     let eaters = [], player = null, eatingList = [], respawnQ = [];
@@ -5699,7 +5719,7 @@ function boot() {
         if (k >= 1) {
           eatingList.splice(i, 1); o.eat = null; o.k = undefined; o.rx = 0; setMat(o);
           gain(e, o);
-          if (o.t.size < 6) respawnQ.push({ o, at: tsClock + 16 + rnd() * 10 });
+          if (o.t.size < 6) respawnQ.push({ o, at: tsClock + (o.t.size < 1.6 ? 7 + rnd() * 6 : 16 + rnd() * 10) });
         }
       }
     }
@@ -5714,7 +5734,7 @@ function boot() {
       for (let i = respawnQ.length - 1; i >= 0; i--) {
         const r = respawnQ[i]; if (tsClock < r.at) continue;
         const o = r.o, [hx, hz] = o.home;
-        if (eaters.some((e) => Math.hypot(e.x - hx, e.z - hz) < 25 + e.s * 3)) { r.at = tsClock + 3; continue; }
+        if (eaters.some((e) => Math.hypot(e.x - hx, e.z - hz) < (o.t.size < 1.6 ? 8 : 25) + e.s * 3)) { r.at = tsClock + 2; continue; }
         respawnQ.splice(i, 1); o.dead = false; o.x = hx; o.z = hz; o.y = 0; o.flee = 0; o.rz = 0; gridAdd(o); setMat(o);
       }
     }
@@ -5795,7 +5815,7 @@ function boot() {
       }
       e.sh.position.set(e.x, 0.05, e.z); e.sh.scale.setScalar(v * 1.1);
       if (e.ring) { e.ring.position.set(e.x, 0.08, e.z); e.ring.scale.setScalar(v * 1.15); }
-      if (e.tag) { e.tag.position.set(e.x, v * 1.6 + 0.6, e.z); const d = tsCam.position.distanceTo(e.tag.position); e.tag.scale.set(d * 0.11, d * 0.0275, 1); }
+      if (e.tag) { e.tag.position.set(e.x, v * 1.75 + 0.3, e.z); const d = tsCam.position.distanceTo(e.tag.position); e.tag.scale.set(d * 0.16, d * 0.048, 1); e.tag.center.set(0.5, 0.05); }
     }
 
     /* ---------- camera ---------- */
@@ -5846,6 +5866,38 @@ function boot() {
       const rk = eaters.slice().sort((a, b) => b.s - a.s);
       q$('tsBoard').innerHTML = rk.map((e, i) => '<div class="ts-row' + (e.isP ? ' me' : '') + '"><i style="background:' + e.color + '"></i><span>' + (i + 1) + '. ' + (e.isP ? '我·奶鼠' : e.name) + '</span><b>' + fmtH(e.s) + 'm</b></div>').join('');
     }
+    /* 对手标识：头顶名牌（危险/可吞/势均力敌）+ 屏幕边缘方向箭头 + 靠近警告 */
+    const _pv = new THREE.Vector3(); let warnCd = 0;
+    function rivalStatus(e) { return e.s >= player.s * 1.18 ? 'danger' : player.s >= e.s * 1.18 ? 'prey' : 'even'; }
+    function updateTags() {
+      eaters.forEach((e) => {
+        if (e.isP || !e.tag) return;
+        const st = rivalStatus(e), ts = e.tag.userData.ts;
+        const text = (st === 'danger' ? '⚠ ' : st === 'prey' ? '可吞 ' : '') + e.name + ' ' + fmtH(e.s) + 'm';
+        const bg = st === 'danger' ? '#E8453C' : st === 'prey' ? '#2E9E4F' : 'rgba(30,41,69,.85)';
+        if (ts.text !== text || ts.bg !== bg) { ts.text = text; ts.bg = bg; e.tag.userData.tex.userData.redraw(); }
+      });
+    }
+    function updateArrows(dt) {
+      const W = window.innerWidth, H = window.innerHeight, box = q$('tsArrows');
+      warnCd = Math.max(0, warnCd - dt);
+      eaters.forEach((e) => {
+        if (e.isP) return;
+        let a = e.arrow;
+        if (!a) { a = e.arrow = document.createElement('div'); a.className = 'ts-arrow'; a.innerHTML = '<i></i><span></span>'; a.querySelector('i').style.borderLeftColor = e.color; box.appendChild(a); }
+        const st = rivalStatus(e), d = Math.hypot(e.x - player.x, e.z - player.z);
+        if (st === 'danger' && d < 8 + e.s * 5 && warnCd <= 0 && e.inv <= 0) { banner('小心！' + e.name + '靠近了', '它比你大，快跑！'); warnCd = 9; tone(880, 660, 0.12, 'square', 0.05); tone(880, 660, 0.12, 'square', 0.05, 0.16); }
+        _pv.set(e.x, e.vs * 0.8, e.z).project(tsCam);
+        let x = _pv.x, y = _pv.y; const behind = _pv.z > 1; if (behind) { x = -x; y = -y; }
+        if (!behind && Math.abs(x) < 0.95 && Math.abs(y) < 0.95) { a.hidden = true; return; }
+        const m = Math.max(Math.abs(x) / 0.84, Math.abs(y) / 0.7, 1e-3); x /= m; y /= m;
+        const rx = (x + 1) / 2 * W, ry2 = (1 - y) / 2 * H, px = clamp(rx, 80, W - 80), py = clamp(ry2, 130, H - 110);
+        a.hidden = false; a.className = 'ts-arrow ' + st;
+        a.style.left = px + 'px'; a.style.top = py + 'px';
+        a.querySelector('i').style.transform = 'rotate(' + Math.atan2(ry2 - H / 2, rx - W / 2) + 'rad)';
+        a.querySelector('span').textContent = e.name + ' ' + fmtH(e.s) + 'm · ' + Math.round(d * 1.2) + '米外';
+      });
+    }
     function resetGame() {
       if (!worldBuilt) { buildWorld(); worldBuilt = true; }
       else { objs.forEach((o) => { if (o.dead || o.eat) { o.dead = false; o.eat = null; o.k = undefined; o.rx = 0; o.x = o.home[0]; o.z = o.home[1]; o.y = 0; gridAdd(o); } o.flee = 0; setMat(o); }); flushMats(); }
@@ -5866,12 +5918,12 @@ function boot() {
       resetGame(); tsState = 'intro'; showOnly('tsIntro'); q$('tsHud').hidden = true;
       const b = bestRec(); q$('tsBest').textContent = b.h ? b.h + '米 · ' + b.score + '分' : '暂无';
     }
-    function close() { active = false; tsState = 'intro'; showOnly(null); q$('tsHud').hidden = true; q$('tsJoy').hidden = true; q$('tsBanner').hidden = true; el.menu.hidden = false; syncMetaUI(); resize(); }
+    function close() { eaters.forEach((e) => { if (e.arrow) e.arrow.hidden = true; }); active = false; tsState = 'intro'; showOnly(null); q$('tsHud').hidden = true; q$('tsJoy').hidden = true; q$('tsBanner').hidden = true; el.menu.hidden = false; syncMetaUI(); resize(); }
     function start() { ensureAudio(); if (tsState !== 'intro') resetGame(); tsState = 'play'; showOnly(null); q$('tsHud').hidden = false; banner('开吃！', '吞掉比你小的一切，越吃越大！'); }
     function setPause(v) { if (tsState !== 'play') return; tsPaused = v; showOnly(v ? 'tsPaused' : null); }
     function bestRec() { try { return JSON.parse(store.get('naishu-ts-best', '{}')) || {}; } catch (e) { return {}; } }
     function finish() {
-      tsState = 'over'; q$('tsHud').hidden = true; q$('tsJoy').hidden = true; joy.id = null;
+      tsState = 'over'; q$('tsHud').hidden = true; eaters.forEach((e) => { if (e.arrow) e.arrow.hidden = true; }); q$('tsJoy').hidden = true; joy.id = null;
       const rk = eaters.slice().sort((a, b) => b.s - a.s), rank = rk.indexOf(player) + 1;
       const b = bestRec(), isNew = !b.score || player.score > b.score;
       if (isNew) store.set('naishu-ts-best', JSON.stringify({ score: player.score, h: fmtH(player.s) }));
@@ -5894,7 +5946,8 @@ function boot() {
         eaters.forEach((e) => { eaterMove(e, dt, ix, iz); eaterEat(e, dt); });
         for (let i = 0; i < eaters.length; i++) for (let j = 0; j < eaters.length; j++) { const a = eaters[i], b = eaters[j]; if (a !== b && b.inv <= 0 && a.s >= b.s * 1.18 && Math.hypot(a.x - b.x, a.z - b.z) < a.s * 0.75 + b.s * 0.3) eatEater(a, b); }
         updateEating(dt); updateRespawn();
-        hudT -= dt; if (hudT <= 0) { hudT = 0.2; updateHud(); }
+        hudT -= dt; if (hudT <= 0) { hudT = 0.2; updateHud(); updateTags(); }
+        updateArrows(dt);
         if (timeLeft <= 0) finish();
         bgmTick();
       } else if (tsState !== 'play') { updateMovers(dt * 0.6); updateEating(dt); }
